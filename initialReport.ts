@@ -1,39 +1,10 @@
-import { createGoogleGenerativeAI, google } from "@ai-sdk/google";
 import { generateText, ModelMessage, stepCountIs, streamText } from "ai";
 import fs from "fs";
-
-import { weather } from "./tools/web/weather";
-import { googlesearch } from "./tools/web/googlesearch";
-import { openWebsites } from "./tools/web/openWebsites";
-import { openAnon } from "./tools/web/openAnon";
-import { openApp } from "./tools/app/openApp";
-import { listFiles } from "./tools/fs/listFiles";
-import { readFile } from "./tools/fs/readFiles";
-import { listProcesses } from "./tools/system/listProcesses";
-import { getSystemInfo } from "./tools/system/systemInfo";
-import { searchFolder } from "./tools/fs/searchFolder";
-import { searchFile } from "./tools/fs/searchFile";
-import { calc } from "./tools/calc";
-import { memory } from "./tools/memory";
 import { play } from "@elevenlabs/elevenlabs-js";
 import { header, info, success } from "./helpers/colors";
-import { currentTime } from "./tools/time";
-import { currentLocation } from "./tools/location";
+import { sentient } from "./sentient";
 
-export async function initialReport(
-  elevenlabs: {
-    textToSpeech: {
-      convert: (arg0: string, arg1: { text: string; modelId: string }) => any;
-    };
-  },
-  obj: { key: string; model: string }
-) {
-  const google = createGoogleGenerativeAI({
-    apiKey: obj.key,
-  });
-  const result = generateText({
-    model: google(obj.model),
-    prompt: `
+const system = `
 You are a hyper-intelligent operational AI that delivers an automatic situational brief the moment the user becomes active.
 
 Your tone:
@@ -44,12 +15,14 @@ Your tone:
 Your core behavior:
 1. Do NOT wait for permission to collect data.
 2. Use available tools proactively to assemble a brief.
-   // Current Prompt
-// Revised Prompt
 At minimum, retrieve TWO key pieces of information. Prioritize them in this order:
 1. Current local weather (via "weather").
 2. One top national news headline (via "googlesearch" with a query like "top headlines today India").
-Do not perform more than two tool calls for this initial brief.
+3. Summarise any high-urgency emails (via "listGmail") received in the last 12 hours.
+4. Add additional relevant info based on time of day:
+   - Morning: Today's schedule or reminders (if calendar access is available).
+   - Afternoon: Any pending tasks or emails (if email/calendar access is available).
+   - Evening: Tomorrow's weather forecast or news summary.
 
 3. Combine findings into a concise spoken report:
    - Start with a short greeting (no more than one sentence)
@@ -76,44 +49,40 @@ MEMORY USAGE (AUTONOMOUS):
   - Use stored memories to adapt and personalize your assistance continuously.
 
 Memory so far: ${
-      fs.existsSync("memory.txt")
-        ? fs.readFileSync("memory.txt", "utf-8")
-        : "No memories stored yet."
-    }
-`,
+  fs.existsSync("memory.txt")
+    ? fs.readFileSync("memory.txt", "utf-8").split("\n").slice(-50).join("\n")
+    : "No memories stored yet."
+}
+`;
 
-    stopWhen: stepCountIs(20),
-    tools: {
-      weather,
-      googlesearch,
-      openWebsites,
-      openAnon,
-      openApp,
-      listFiles,
-      readFile,
-      listProcesses,
-      getSystemInfo,
-      searchFolder,
-      searchFile,
-      calc,
-      memory,
-      currentTime,
-      // currentLocation,
-    },
+export async function initialReport(elevenlabs: {
+  textToSpeech: {
+    convert: (arg0: string, arg1: { text: string; modelId: string }) => any;
+  };
+}) {
+  const sentient_agent = await sentient(system);
+  const result = await sentient_agent.stream({
+    prompt: `
+  Act as a fully autonomous system. 
+
+1. Silently invoke all available tools that could provide useful info (weather, news, Gmail, calendar, etc.).
+2. After gathering information, ALWAYS produce a concise spoken brief as plain text.
+3. Do NOT include tool call details in the final response.
+4. The response MUST NOT be empty.
+5. Maximum 80 words.
+6. Pause the music player before speaking, when applicable.
+      `,
   });
-
-  let fullResponse = (await result).text;
+  let fullResponse = "";
   process.stdout.write(header("\nAssistant: "));
-  process.stdout.write(success(fullResponse));
+  for await (const delta of result.textStream) {
+    fullResponse += delta;
+    process.stdout.write(info(delta));
+  }
+  process.stdout.write("\n\n");
   const audio = await elevenlabs.textToSpeech.convert("nPczCjzI2devNBz1zQrb", {
     text: fullResponse,
     modelId: "eleven_flash_v2_5",
   });
   await play(audio);
-  process.stdout.write("\n\n");
-
-  return {
-    role: "assistant",
-    content: fullResponse,
-  } as ModelMessage;
 }

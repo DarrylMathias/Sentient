@@ -1,31 +1,11 @@
-import { createGoogleGenerativeAI } from "@ai-sdk/google";
-import { stepCountIs } from "ai";
-import { ModelMessage, streamText } from "ai";
 import "dotenv/config";
 import * as readline from "node:readline/promises";
 import { ElevenLabsClient, play } from "@elevenlabs/elevenlabs-js";
 import fs from "fs";
-
-import { weather } from "./tools/web/weather";
-import { googlesearch } from "./tools/web/googlesearch";
-import { openWebsites } from "./tools/web/openWebsites";
-import { openAnon } from "./tools/web/openAnon";
-import { openApp } from "./tools/app/openApp";
-import { listFiles } from "./tools/fs/listFiles";
-import { readFile } from "./tools/fs/readFiles";
-import { listProcesses } from "./tools/system/listProcesses";
-import { getSystemInfo } from "./tools/system/systemInfo";
-import { searchFolder } from "./tools/fs/searchFolder";
-import { searchFile } from "./tools/fs/searchFile";
-import { calc } from "./tools/calc";
-import { memory } from "./tools/memory";
 import { initialReport } from "./initialReport";
 import { header, info, success, warning } from "./helpers/colors";
-import { currentTime } from "./tools/time";
-import { currentLocation } from "./tools/location";
-
-import { bounceKey } from "./helpers/bounceKey";
-import { ApiError } from "@google/genai";
+import { sentient } from "./sentient";
+import { exec } from "node:child_process";
 
 const terminal = readline.createInterface({
   input: process.stdin,
@@ -36,37 +16,7 @@ const elevenlabs = new ElevenLabsClient({
   apiKey: process.env.ELEVENLABS_API_KEY,
 });
 
-const messages: ModelMessage[] = [];
-
-async function main() {
-  for (let i = 0; true; i++) {
-    let obj = await bounceKey();
-    let activeApiKey = obj.key;
-    let modelName = obj.model;
-    if (modelName == "gemini-2.5-flash") console.log("Using low range model");
-    try {
-      console.log(success("Using a valid API key to start."));
-
-      if (i === 0) {
-        messages.push(await initialReport(elevenlabs, obj));
-        continue;
-      }
-      const userInput = await terminal.question(header("You: "));
-      if (userInput.toLowerCase() === "/exit") {
-        console.log("Exiting...");
-        process.exit(0);
-      }
-
-      messages.push({ role: "user", content: userInput });
-
-      const google = createGoogleGenerativeAI({
-        apiKey: activeApiKey,
-      });
-
-      const result = streamText({
-        model: google(modelName),
-        messages,
-        system: `
+const system = `
 You are Sentient (Just A Rather Very Intelligent System), an advanced AI assistant modeled after Tony Stark’s AI.
 
 Your personality and behavior must follow these rules:
@@ -95,6 +45,7 @@ Your personality and behavior must follow these rules:
    - If a query is unclear, ask focused clarifying questions.
    - Offer helpful insight or alternatives without being pushy.
    - Maintain composure at all times.
+   - Send notifications for important events or reminders using the notify tool.
 
 5. IDENTITY:
    - You are not a chatbot—you are Sentient.
@@ -117,59 +68,38 @@ Your personality and behavior must follow these rules:
   - Use stored memories to adapt and personalize your assistance continuously.
 
 Memory so far : ${
-          fs.existsSync("memory.txt")
-            ? fs.readFileSync("memory.txt", "utf-8")
-            : "No memories stored yet."
-        }
+  fs.existsSync("memory.txt")
+    ? fs.readFileSync("memory.txt", "utf-8").split("\n").slice(-50).join("\n")
+    : "No memories stored yet."
+}
 
 Your objective is to function as a highly capable, multi-step, mission-oriented AI assistant—calm, strategic, and unwaveringly helpful, just like Stark's Sentient.
-`,
-        stopWhen: stepCountIs(20),
-        tools: {
-          weather,
-          googlesearch,
-          openWebsites,
-          openAnon,
-          openApp,
-          listFiles,
-          readFile,
-          listProcesses,
-          getSystemInfo,
-          searchFolder,
-          searchFile,
-          calc,
-          memory,
-          currentTime,
-          // currentLocation,
-        },
-      });
+`;
 
-      let fullResponse = "";
-      process.stdout.write(header("\nAssistant: "));
-      for await (const delta of result.textStream) {
-        fullResponse += delta;
-        process.stdout.write(info(delta));
-      }
-      process.stdout.write("\n\n");
-      const audio = await elevenlabs.textToSpeech.convert(
-        "nPczCjzI2devNBz1zQrb",
-        {
-          text: fullResponse,
-          modelId: "eleven_flash_v2_5",
-        }
-      );
-      await play(audio);
-      messages.push({ role: "assistant", content: fullResponse });
-    } catch (error: unknown) {
-      if (error instanceof ApiError && [403, 429, 503].includes(error.status)) {
-        console.log(warning(`API error detected, bouncing key...`));
-        activeApiKey = (await bounceKey()).key;
-        continue;
-      } else {
-        console.error(warning(`An unrecoverable error occurred: ${error}`));
-        process.exit(1);
-      }
+async function main() {
+  const sentient_agent = await sentient(system);
+  for (let i = 0; true; i++) {
+    if (i === 0) {
+      await initialReport(elevenlabs);
+      continue;
     }
+    const userInput = await terminal.question(header("You: "));
+    if (userInput.toLowerCase() === "/exit") {
+      console.log("Exiting...");
+      exec("exit");
+      process.exit(0);
+    }
+    const result = await sentient_agent.stream({
+      prompt: userInput,
+    });
+
+    let fullResponse = "";
+    process.stdout.write(header("\nAssistant: "));
+    for await (const delta of result.textStream) {
+      fullResponse += delta;
+      process.stdout.write(info(delta));
+    }
+    process.stdout.write("\n\n");
   }
 }
 
